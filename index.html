@@ -1,0 +1,206 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<title>SnapSave - Your Screenshot Memory</title>
+<meta name="description" content="Turn screenshots into searchable, organised information. Free screenshot organiser with text extraction.">
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<style>
+:root{--blue:#5546e8;--ink:#202033;--muted:#77798a;--bg:#f7f7fb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:Arial,sans-serif}
+header{background:white;border-bottom:1px solid #eee;padding:17px 6%;display:flex;justify-content:space-between;align-items:center}
+.logo{font-size:24px;font-weight:800;color:var(--blue)}
+.tag{font-size:12px;color:var(--muted)}
+main{max-width:1000px;margin:auto;padding:35px 18px}
+.hero{text-align:center;margin:15px auto 30px}
+h1{font-size:36px;margin:0 0 12px}
+.hero p{color:var(--muted);line-height:1.6}
+.upload{background:white;border:2px dashed #bcb5ff;border-radius:18px;padding:35px 15px;text-align:center;cursor:pointer}
+.upload .symbol{font-size:38px}
+.upload h3{margin:12px 0 7px}
+button{border:0;border-radius:10px;padding:12px 19px;background:var(--blue);color:white;font-weight:700;cursor:pointer}
+button:disabled{opacity:.5}
+input,select{padding:12px;border:1px solid #ddd;border-radius:10px;background:white;width:100%;font-size:15px}
+.toolbar{display:grid;grid-template-columns:1fr 170px;gap:10px;margin:25px 0}
+.status{color:var(--blue);font-size:13px;margin:15px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:15px}
+.card{background:white;border:1px solid #eee;border-radius:14px;overflow:hidden}
+.card img{width:100%;height:145px;object-fit:cover;background:#eee}
+.content{padding:14px}
+.content h3{font-size:15px;margin:0 0 9px}
+.content p{font-size:13px;color:var(--muted);line-height:1.5;overflow-wrap:anywhere}
+.actions{display:flex;gap:8px;margin-top:12px}
+.actions button{font-size:12px;padding:9px}
+.secondary{background:#eee;color:#333}
+.empty{text-align:center;color:var(--muted);padding:35px}
+footer{text-align:center;color:var(--muted);font-size:12px;padding:35px}
+#files{display:none}
+@media(max-width:550px){h1{font-size:29px}.toolbar{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+ <div class="logo">✦ SnapSave</div>
+ <div class="tag">Your screenshot memory</div>
+</header>
+<main>
+<section class="hero">
+ <h1>Save it. Find it. Act on it.</h1>
+ <p>Turn your scattered screenshots into organised, searchable information.<br>Free. Simple. No registration.</p>
+</section>
+
+<label class="upload" for="files">
+ <div class="symbol">📸</div>
+ <h3>Upload your screenshots</h3>
+ <p>Choose images from your phone or computer</p>
+ <span style="color:#5546e8;font-weight:bold">Select images</span>
+</label>
+<input id="files" type="file" accept="image/*" multiple>
+
+<div class="status" id="status" role="status">Your screenshots stay on this device.</div>
+
+<div class="toolbar">
+ <input id="search" placeholder="🔍 Search your saved screenshots...">
+ <select id="filter">
+  <option value="All">All categories</option>
+  <option>Shopping</option><option>Bills</option>
+  <option>Travel</option><option>Jobs</option>
+  <option>Events</option><option>Other</option>
+ </select>
+</div>
+<h2>Your library <span id="count" style="font-size:14px;color:#888">0</span></h2>
+<div class="grid" id="library"></div>
+</main>
+<footer>SnapSave © 2026 · Your data stays on your device.</footer>
+
+<script>
+const DB="snapsave-db", STORE="items";
+let items=[];
+let db;
+
+function openDB(){
+ return new Promise((resolve,reject)=>{
+  const req=indexedDB.open(DB,1);
+  req.onupgradeneeded=()=>{
+   const d=req.result;
+   d.createObjectStore(STORE,{keyPath:"id"});
+  };
+  req.onsuccess=()=>resolve(req.result);
+  req.onerror=()=>reject(req.error);
+ });
+}
+function transaction(mode,fn){
+ return new Promise((resolve,reject)=>{
+  const tx=db.transaction(STORE,mode);
+  fn(tx.objectStore(STORE));
+  tx.oncomplete=resolve;
+  tx.onerror=()=>reject(tx.error);
+ });
+}
+async function refresh(){
+ items=await new Promise((resolve,reject)=>{
+  const req=db.transaction(STORE).objectStore(STORE).getAll();
+  req.onsuccess=()=>resolve(req.result);
+  req.onerror=()=>reject(req.error);
+ });
+ render();
+}
+function category(text){
+ const t=text.toLowerCase();
+ if(/bill|invoice|payment|amount due|electricity/.test(t))return "Bills";
+ if(/flight|hotel|booking|train|ticket|travel/.test(t))return "Travel";
+ if(/job|salary|resume|interview|vacancy/.test(t))return "Jobs";
+ if(/wedding|birthday|event|invitation/.test(t))return "Events";
+ if(/price|discount|buy now|product|sale/.test(t))return "Shopping";
+ return "Other";
+}
+document.getElementById("files").addEventListener("change",async e=>{
+ for(const file of e.target.files){
+  if(!file.type.startsWith("image/"))continue;
+  if(items.some(x=>x.name===file.name&&x.size===file.size)){
+   setStatus("This image may already be saved.");continue;
+  }
+  setStatus("Reading "+file.name+"...");
+  try{
+   const text=await Tesseract.recognize(file,"eng",{
+    logger:m=>{
+     if(m.status==="recognizing text")
+      setStatus("Extracting text: "+Math.round(m.progress*100)+"%");
+    }
+   }).then(r=>r.data.text);
+   const item={
+    id:crypto.randomUUID(),name:file.name,size:file.size,
+    image:file,text:text.trim(),category:category(text),
+    date:Date.now()
+   };
+   await transaction("readwrite",s=>s.put(item));
+   await refresh();
+  }catch(err){
+   setStatus("Could not process this image. Please try another.");
+  }
+ }
+ e.target.value="";
+ setStatus("Processing complete. Your information is saved locally.");
+});
+function setStatus(s){document.getElementById("status").textContent=s}
+function render(){
+ const q=document.getElementById("search").value.toLowerCase();
+ const f=document.getElementById("filter").value;
+ const filtered=items.filter(x=>
+  (f==="All"||x.category===f)&&
+  (x.text+" "+x.name).toLowerCase().includes(q)
+ );
+ document.getElementById("count").textContent=filtered.length;
+ const lib=document.getElementById("library");
+ lib.innerHTML="";
+ if(!filtered.length){
+  lib.innerHTML='<div class="empty">📂<br><br>No screenshots found.<br>Upload your first screenshot above.</div>';
+  return;
+ }
+ filtered.sort((a,b)=>b.date-a.date).forEach(x=>{
+  const card=document.createElement("article");
+  card.className="card";
+  const img=document.createElement("img");
+  img.alt=x.name;
+  img.src=URL.createObjectURL(x.image);
+  const content=document.createElement("div");
+  content.className="content";
+  const title=document.createElement("h3");
+  title.textContent=x.name;
+  const cat=document.createElement("span");
+  cat.style.cssText="font-size:12px;color:#5546e8;font-weight:bold";
+  cat.textContent=x.category;
+  const para=document.createElement("p");
+  para.textContent=x.text.slice(0,180)||"No readable text detected.";
+  const actions=document.createElement("div");
+  actions.className="actions";
+  const copy=document.createElement("button");
+  copy.textContent="Copy text";
+  copy.onclick=()=>navigator.clipboard.writeText(x.text).then(()=>setStatus("Text copied."));
+  const del=document.createElement("button");
+  del.textContent="Delete";
+  del.className="secondary";
+  del.onclick=async()=>{
+   await transaction("readwrite",s=>s.delete(x.id));
+   await refresh();setStatus("Screenshot deleted.");
+  };
+  actions.append(copy,del);
+  content.append(title,cat,para,actions);
+  card.append(img,content);
+  lib.append(card);
+ });
+}
+document.getElementById("search").addEventListener("input",render);
+document.getElementById("filter").addEventListener("change",render);
+
+(async()=>{
+ try{db=await openDB();await refresh()}
+ catch(e){setStatus("Storage unavailable. Please use a supported browser.")}
+})();
+</script>
+</body>
+</html>
